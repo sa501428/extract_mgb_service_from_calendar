@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Service Assignment Extractor</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+<style>
+  :root { --brand:#0b6bd3; }
+  body { font-family: Arial, sans-serif; margin: 2rem; background:#f6f8fa; color:#222; }
+  h1 { text-align:center; margin-bottom:1rem; }
+  .card { background:#fff; border-radius:12px; padding:1.25rem; max-width:900px; margin:1rem auto; box-shadow:0 4px 14px rgba(0,0,0,.08); }
+  .row { display:grid; grid-template-columns: 1fr 1fr; gap:1rem; }
+  @media (max-width: 720px){ .row{ grid-template-columns:1fr; } }
+  label { font-weight:bold; margin-top:.5rem; display:block; }
+  input[type="file"], select, button { width:100%; padding:.65rem .75rem; margin-top:.35rem; border:1px solid #d0d7de; border-radius:8px; font-size:1rem; }
+  button { background:var(--brand); color:#fff; border:none; cursor:pointer; }
+  button[disabled] { opacity:.5; cursor:not-allowed; }
+  button:hover:not([disabled]) { filter:brightness(.95); }
+  .actions { display:flex; gap:.75rem; flex-wrap:wrap; margin-top:.75rem; }
+  table { width:100%; border-collapse:collapse; margin-top:1rem; }
+  th, td { border:1px solid #e5e7eb; padding:.5rem .6rem; text-align:left; }
+  th { background:#f0f2f4; }
+  .tabs { display:flex; gap:.5rem; margin-top:1rem; }
+  .tabbtn { background:#eef2f7; color:#222; border:1px solid #d0d7de; }
+  .tabbtn.active { background:var(--brand); color:#fff; border-color:var(--brand); }
+  .muted { color:#666; }
+  .drop-zone { 
+    border: 2px dashed #d0d7de; 
+    border-radius: 8px; 
+    padding: 2rem; 
+    text-align: center; 
+    background: #f6f8fa; 
+    margin: 1rem 0; 
+    cursor: pointer;
+    transition: all 0.2s ease;
+  }
+  .drop-zone:hover, .drop-zone.dragover { 
+    border-color: var(--brand); 
+    background: #e3f2fd; 
+  }
+  .drop-zone p { margin: 0; color: #666; }
+  .drop-zone.dragover p { color: var(--brand); }
+</style>
+</head>
+<body>
+  <h1>Service Assignment Extractor</h1>
+  <div class="card">
+    <label>Upload CSV</label>
+    <div class="drop-zone" id="dropZone">
+      <p>📁 Drag and drop your CSV file here, or click to browse</p>
+    </div>
+    <input type="file" id="csvFile" accept=".csv" style="display: none;" />
+    <button id="processBtn" disabled>Process File</button>
+
+    <div>
+      <label for="serviceSelect">Select Service (excludes VAC)</label>
+      <select id="serviceSelect" disabled></select>
+    </div>
+
+    <div class="actions">
+      <button id="extractBtn" disabled>Extract Service & Vacations</button>
+      <button id="exportBtn" disabled>Export Filtered Data</button>
+    </div>
+
+    <div class="tabs">
+      <button class="tabbtn active" data-tab="rawDataTab">Raw Data</button>
+      <button class="tabbtn" data-tab="serviceTab">Service View</button>
+      <button class="tabbtn" data-tab="vacationTab">Vacations</button>
+    </div>
+
+    <div id="rawDataTab">
+      <div id="rawDataOutput" class="muted">Upload a CSV to begin.</div>
+    </div>
+    <div id="serviceTab" style="display:none">
+      <div id="serviceOutput" class="muted">Upload a CSV to begin.</div>
+    </div>
+    <div id="vacationTab" style="display:none">
+      <div id="vacOutput" class="muted">Upload a CSV to begin.</div>
+    </div>
+  </div>
+
+<script>
+/*
+  Processing rules per your spec:
+  - On upload:
+    • Delete columns 1 and 3 (1-indexed) => remove indices 0 and 2 (remove higher index first).
+    • Delete row 2 (1-indexed) => remove index 1.
+    • Remaining row 1 is header row: Name (first column) + week dates (subsequent columns).
+    • First column contains names; cells with 'VAC' mean vacation.
+*/
+
+let matrix = [];          // array of arrays (post-parse)
+let headers = [];         // ["Name", "30-Jun", "7-Jul", ...]
+let rows = [];            // [{Name: "...", "30-Jun": "ICU"/"VAC"/...}, ...]
+
+// UI refs
+const csvInput = document.getElementById('csvFile');
+const dropZone = document.getElementById('dropZone');
+const processBtn = document.getElementById('processBtn');
+const serviceSelect = document.getElementById('serviceSelect');
+const rawDataOutput = document.getElementById('rawDataOutput');
+const serviceOutput = document.getElementById('serviceOutput');
+const vacOutput = document.getElementById('vacOutput');
+const extractBtn = document.getElementById('extractBtn');
+const exportBtn = document.getElementById('exportBtn');
+
+// Tabs
+document.querySelectorAll('.tabbtn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tabbtn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('rawDataTab').style.display = btn.dataset.tab === 'rawDataTab' ? '' : 'none';
+    document.getElementById('serviceTab').style.display = btn.dataset.tab === 'serviceTab' ? '' : 'none';
+    document.getElementById('vacationTab').style.display = btn.dataset.tab === 'vacationTab' ? '' : 'none';
+  });
+});
+
+// Drag and drop functionality
+dropZone.addEventListener('click', () => {
+  csvInput.click();
+});
+
+dropZone.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  dropZone.classList.add('dragover');
+});
+
+dropZone.addEventListener('dragleave', (e) => {
+  e.preventDefault();
+  dropZone.classList.remove('dragover');
+});
+
+dropZone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropZone.classList.remove('dragover');
+  
+  const files = e.dataTransfer.files;
+  if (files.length > 0) {
+    const file = files[0];
+    if (file.type === 'text/csv' || file.name.toLowerCase().endsWith('.csv')) {
+      // Create a new FileList-like object and set it to the input
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(file);
+      csvInput.files = dataTransfer.files;
+      
+      // Trigger the change event
+      csvInput.dispatchEvent(new Event('change', { bubbles: true }));
+    } else {
+      alert('Please drop a CSV file.');
+    }
+  }
+});
+
+// Enable process button when file is selected
+csvInput.addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (file) {
+    processBtn.disabled = false;
+    processBtn.textContent = `Process "${file.name}"`;
+  } else {
+    processBtn.disabled = true;
+    processBtn.textContent = 'Process File';
+  }
+});
+
+// Process file when button is clicked
+processBtn.addEventListener('click', () => {
+  const file = csvInput.files[0];
+  if (!file) return;
+  processCSVFile(file);
+});
+
+// Also process file automatically when selected (original behavior)
+csvInput.addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  processCSVFile(file);
+});
+
+function processCSVFile(file) {
+  console.log('Processing file:', file.name);
+  
+  Papa.parse(file, {
+    header: false,           // we need raw rows to transform first
+    skipEmptyLines: true,
+    complete: (res) => {
+      matrix = res.data.map(row => Array.isArray(row) ? row : Object.values(row));
+
+      if (matrix.length === 0) {
+        resetUI("Empty CSV.");
+        return;
+      }
+
+      // Delete columns 1 and 3 (1-indexed): indices 0 and 2.
+      // Remove higher index first to avoid shifting issues.
+      matrix = matrix.map(row => {
+        const copy = row.slice();
+        if (copy.length > 2) copy.splice(2, 1); // remove index 2 first
+        if (copy.length > 0) copy.splice(0, 1); // then remove index 0
+        return copy;
+      });
+
+      // Delete row 2 (1-indexed): index 1
+      if (matrix.length > 1) matrix.splice(1, 1);
+
+      if (matrix.length < 2) {
+        resetUI("Not enough rows after applying the deletion rules.");
+        return;
+      }
+
+      // Interpret headers: first row
+      const headerRow = matrix[0].map(h => (h ?? "").toString().trim());
+      // Ensure first header is Name (if blank, force to "Name")
+      if (!headerRow[0]) headerRow[0] = "Name";
+      headers = headerRow;
+
+      // Build row objects from remaining rows
+      rows = matrix.slice(1).map(r => {
+        const obj = {};
+        headers.forEach((h, i) => obj[h] = (r[i] ?? "").toString().trim());
+        return obj;
+      });
+
+      // Populate services from all weeks (excluding VAC)
+      populateAllServices();
+
+      // Render default views
+      renderRawDataView();
+      renderServiceView();
+      renderVacationView();
+
+      // Enable controls
+      serviceSelect.disabled = false;
+      extractBtn.disabled = false;
+      exportBtn.disabled = false;
+    }
+  });
+}
+
+extractBtn.addEventListener('click', () => {
+  renderServiceView();
+  renderVacationView();
+});
+
+exportBtn.addEventListener('click', () => {
+  const service = serviceSelect.value;
+  const filteredData = getFilteredDataForService(service);
+  downloadCSV(arrayToCSV(filteredData), `filtered_${sanitize(service)}_data.csv`);
+});
+
+// Helpers
+function resetUI(msg) {
+  headers = [];
+  rows = [];
+  serviceSelect.innerHTML = '';
+  serviceSelect.disabled = true;
+  extractBtn.disabled = true;
+  exportBtn.disabled = true;
+  processBtn.disabled = true;
+  processBtn.textContent = 'Process File';
+  rawDataOutput.innerHTML = `<span class="muted">${msg}</span>`;
+  serviceOutput.innerHTML = `<span class="muted">${msg}</span>`;
+  vacOutput.innerHTML = `<span class="muted">${msg}</span>`;
+}
+
+function populateAllServices() {
+  const svcSet = new Set();
+  rows.forEach(r => {
+    // Check all week columns (excluding Name column)
+    headers.slice(1).forEach(week => {
+      const v = (r[week] || '').trim();
+      if (v && v.toUpperCase() !== 'VAC') svcSet.add(v);
+    });
+  });
+  const services = Array.from(svcSet).sort((a,b)=>a.localeCompare(b));
+  serviceSelect.innerHTML = '';
+  services.forEach(s => {
+    const opt = document.createElement('option');
+    opt.value = s;
+    opt.textContent = s;
+    serviceSelect.appendChild(opt);
+  });
+  serviceSelect.disabled = services.length === 0;
+}
+
+function getAllServiceAssignments(service) {
+  const assignments = [];
+  rows.forEach(r => {
+    headers.slice(1).forEach(week => {
+      if ((r[week] || '').trim() === service) {
+        assignments.push({
+          Name: r[headers[0]],
+          Week: week,
+          Service: service
+        });
+      }
+    });
+  });
+  return assignments;
+}
+
+function getAllVacationsForService(service) {
+  // First, get all individuals who work this service
+  const serviceIndividuals = new Set();
+  rows.forEach(r => {
+    headers.slice(1).forEach(week => {
+      if ((r[week] || '').trim() === service) {
+        serviceIndividuals.add(r[headers[0]]);
+      }
+    });
+  });
+
+  // Then, get all vacation weeks for these individuals
+  const vacations = [];
+  rows.forEach(r => {
+    if (serviceIndividuals.has(r[headers[0]])) {
+      headers.slice(1).forEach(week => {
+        if ((r[week] || '').trim().toUpperCase() === 'VAC') {
+          vacations.push({
+            Name: r[headers[0]],
+            Week: week,
+            Status: 'VAC'
+          });
+        }
+      });
+    }
+  });
+  return vacations;
+}
+
+function getFilteredDataForService(service) {
+  // First, get all individuals who work this service
+  const serviceIndividuals = new Set();
+  rows.forEach(r => {
+    headers.slice(1).forEach(week => {
+      if ((r[week] || '').trim() === service) {
+        serviceIndividuals.add(r[headers[0]]);
+      }
+    });
+  });
+
+  // Then, get all rows for these individuals, but only keep VAC and the selected service
+  const filteredData = [];
+  rows.forEach(r => {
+    if (serviceIndividuals.has(r[headers[0]])) {
+      const filteredRow = { Name: r[headers[0]] };
+      headers.slice(1).forEach(week => {
+        const value = (r[week] || '').trim();
+        if (value === service || value.toUpperCase() === 'VAC') {
+          filteredRow[week] = value;
+        } else {
+          filteredRow[week] = ''; // Empty for other services
+        }
+      });
+      filteredData.push(filteredRow);
+    }
+  });
+  return filteredData;
+}
+
+function renderRawDataView() {
+  if (matrix.length === 0) {
+    rawDataOutput.innerHTML = `<span class="muted">No data to display.</span>`;
+    return;
+  }
+
+  let html = `<h3>Processed Data (after deleting columns 1 & 3, and row 2)</h3>`;
+  html += `<table><thead><tr>`;
+  
+  // Add headers
+  headers.forEach(h => {
+    html += `<th>${escapeHtml(h)}</th>`;
+  });
+  html += `</tr></thead><tbody>`;
+  
+  // Add data rows
+  rows.forEach(r => {
+    html += `<tr>`;
+    headers.forEach(h => {
+      html += `<td>${escapeHtml(r[h] || '')}</td>`;
+    });
+    html += `</tr>`;
+  });
+  
+  html += `</tbody></table>`;
+  rawDataOutput.innerHTML = html;
+}
+
+function renderServiceView() {
+  const service = serviceSelect.value;
+  if (!service) {
+    serviceOutput.innerHTML = `<span class="muted">Select a service.</span>`;
+    return;
+  }
+  const assignments = getAllServiceAssignments(service);
+
+  if (assignments.length === 0) {
+    serviceOutput.innerHTML = `<span>No assignments found for <b>${escapeHtml(service)}</b>.</span>`;
+    return;
+  }
+
+  let html = `<h3>All ${escapeHtml(service)} Assignments</h3>`;
+  html += `<table><thead><tr><th>Name</th><th>Week</th><th>Service</th></tr></thead><tbody>`;
+  assignments.forEach(a => {
+    html += `<tr><td>${escapeHtml(a.Name)}</td><td>${escapeHtml(a.Week)}</td><td>${escapeHtml(a.Service)}</td></tr>`;
+  });
+  html += `</tbody></table>`;
+  serviceOutput.innerHTML = html;
+}
+
+function renderVacationView() {
+  const service = serviceSelect.value;
+  if (!service) {
+    vacOutput.innerHTML = `<span class="muted">Select a service.</span>`;
+    return;
+  }
+  const vacations = getAllVacationsForService(service);
+  if (vacations.length === 0) {
+    vacOutput.innerHTML = `<span>No vacations found for individuals working <b>${escapeHtml(service)}</b>.</span>`;
+    return;
+  }
+  let html = `<h3>Vacations for ${escapeHtml(service)} Individuals</h3>`;
+  html += `<table><thead><tr><th>Name</th><th>Week</th><th>Status</th></tr></thead><tbody>`;
+  vacations.forEach(v => {
+    html += `<tr><td>${escapeHtml(v.Name)}</td><td>${escapeHtml(v.Week)}</td><td>${escapeHtml(v.Status)}</td></tr>`;
+  });
+  html += `</tbody></table>`;
+  vacOutput.innerHTML = html;
+}
+
+// CSV export utilities
+function arrayToCSV(arr) {
+  if (!arr || arr.length === 0) return '';
+  const cols = Object.keys(arr[0]);
+  const escape = (v) => {
+    const s = v == null ? '' : String(v);
+    if (/[",\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    return s;
+  };
+  const lines = [];
+  lines.push(cols.map(escape).join(','));
+  arr.forEach(row => {
+    lines.push(cols.map(c => escape(row[c])).join(','));
+  });
+  return lines.join('\n');
+}
+
+function downloadCSV(csvText, filename) {
+  const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename || 'export.csv';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+// utils
+function escapeHtml(s){ return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+function sanitize(s){ return String(s ?? '').replace(/[^a-z0-9_\-]+/gi,'_'); }
+</script>
+</body>
+</html>

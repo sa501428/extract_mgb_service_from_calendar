@@ -1,0 +1,22 @@
+Build a lightweight, client-side web app (HTML, CSS, JS only, no backend) that parses a user-uploaded CSV of weekly service assignments.
+
+Functionality requirements:
+
+Use PapaParse for CSV parsing.
+
+Immediately after upload:
+Delete columns 1 and 3 (1-indexed).
+Delete row 2 (1-indexed).
+
+Treat the first remaining row as headers: first column = Name, remaining columns = week dates (e.g., “30-Jun 7-Jul 14-Jul 21-Jul”).
+Display a dropdown for week selection and dynamically populate a service dropdown (excluding “VAC”).
+When a week and service are selected:
+Show all people assigned to that service.
+Allow export of that filtered list as CSV.
+Track all “VAC” entries as vacations:
+Provide a separate Vacations tab showing who is on vacation for the selected week.
+Allow export of the vacation list as CSV.
+
+Clean, responsive UI with a card layout, minimal styling, and clear buttons for Extract, Export Service CSV, and Export Vacations CSV.
+
+Entirely runs in-browser on a simple LAMP/static server (no server-side processing; no data leaves machine).
